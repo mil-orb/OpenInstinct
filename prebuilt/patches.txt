@@ -1,0 +1,16 @@
+# Written by tools/build.sh. quickbuild.py applies these to Garmin's 19.10 GUPDATE.GCD.
+stock 3d628860900757ce8c7ecf3f7b611b5a6dc0c990e26a55287e25ff1c0d7f09ef
+result 5f3a9c1803f90a34f42239ac97c432b08cc547896ba6728afca3f5a0c90eca0f
+args --drop-0505 --force --version 1909
+0xfd700@navhook.bin
+0xf41d0@facehook.bin
+0x100f8496:a24b1b68dc680121a07a>dff804f000bf01d70f00
+0x100f84f2:8c4b1c78002c00f02d81>dff804f000bf71d70f00
+0x100f8a36:4ff0ff31062087f0c4fc>dff804f000bfa1d70f00
+0xb3080:70b50b1d>4af054bb
+0x54b84:f0b50446>a8f0e4bd
+0x62858:2de9f04f>91f0babc
+0x562e0:2de9f04f>9df090bf
+0x55cee:0cf0b3fd>9ef07ffa
+0x5bd46:ff22>2122
+0x100ae202:0c4a0c4c002340f25f21>dff804f000bf39420f00

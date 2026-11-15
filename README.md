@@ -38,25 +38,49 @@ This changes the watch's main firmware. It has been tested on one watch, and **a
 - The bootloader and the update code are never touched, so the watch can always take a new update file over USB.
 - Garmin's own, unmodified 19.10 file puts the watch back to stock. Our builds mark themselves as version 19.09 so Garmin's file counts as an upgrade. The watch still shows 19.10. In testing, restoring stock kept settings, goals, records and activities untouched.
 - Faces run in a guard. A face that crashes the watch once is skipped on the next boot.
-- `tools/build.sh` checks your stock file by SHA-256 and checks every patch against the stock bytes before it writes anything.
+- `quickbuild.py` and `tools/build.sh` check your stock file by SHA-256 and check every patch against the stock bytes before they write anything.
 
 Read [docs/RECOVERY.md](docs/RECOVERY.md) before your first install. It takes two minutes.
 
 ## Install
 
-This repo holds no Garmin code. You build the firmware yourself from your own copy of Garmin's 19.10 update.
+This repo holds no Garmin code. You build the firmware on your PC from Garmin's own 19.10 update, which Garmin hosts here:
 
-1. **Get Garmin's 19.10 update** for the Instinct and find `System_1910/GUPDATE.GCD` inside it. Keep a copy somewhere safe. It's also your way back to stock.
-2. **Install the tools**: [Rust](https://rustup.rs) with the 1.98.1 toolchain and its source (`rustup toolchain install 1.98.1 --component rust-src`), plus Python 3 with Pillow (`pip install pillow`).
-3. **Build**:
-   ```bash
-   sh tools/build.sh path/to/System_1910/GUPDATE.GCD
-   ```
-   This writes `out/GARMIN/GUPDATE.GCD`.
-4. **Flash**: charge the watch above 50 %, plug it in, copy `out/GARMIN/GUPDATE.GCD` into the `GARMIN` folder on the watch's drive, eject, and unplug. The watch installs the update and restarts, which takes a few minutes. Don't press buttons while it does.
-5. **Add a face**: copy any `.FACE` from [faces/examples](faces/examples) to `GARMIN/FACES/ACTIVE.FACE` on the watch. It shows up on the next minute tick.
+https://download.garmin.com/gsup/006-B3126-00/19.10/full/rel/8acbe1f4-afb8-4a9b-a700-f6c8d384ba33/Instinct_1910Beta.zip
 
-To go back to stock, copy Garmin's untouched `System_1910/GUPDATE.GCD` to the watch the same way.
+(3.9 MB. The file you need inside it is `System_1910/GUPDATE.GCD`. "Beta" is just Garmin's name for the manual-install package.)
+
+### Quick install (Python only)
+
+You need [Python 3](https://www.python.org/downloads/), nothing else. Download or clone this repo, then in its folder run:
+
+```bash
+python quickbuild.py
+```
+
+It asks before downloading Garmin's zip from the link above. If you already have the zip (or the `GUPDATE.GCD` from it), pass it instead: `python quickbuild.py Instinct_1910Beta.zip`. It applies the prebuilt payloads in [prebuilt/](prebuilt) and writes two files:
+
+- `out/GARMIN/GUPDATE.GCD`: the build to put on the watch.
+- `out/stock_1910/GUPDATE.GCD`: Garmin's untouched file, your way back to stock. Keep it.
+
+Garmin's file and the result are both checked by SHA-256, so it refuses to build from any other firmware file and deletes a result that doesn't match the hash recorded in `prebuilt/patches.txt`.
+
+Then:
+
+1. **Flash**: charge the watch above 50 %, plug it in, copy `out/GARMIN/GUPDATE.GCD` into the `GARMIN` folder on the watch's drive, eject, and unplug. The watch installs the update and restarts, which takes a few minutes. Don't press buttons while it does.
+2. **Add a face**: copy any `.FACE` from [faces/examples](faces/examples) to `GARMIN/FACES/ACTIVE.FACE` on the watch. It shows up on the next minute tick.
+
+To go back to stock, copy `out/stock_1910/GUPDATE.GCD` to the watch the same way.
+
+### Build from source
+
+Do this if you change the code. You need [Rust](https://rustup.rs) with the 1.98.1 toolchain and its source (`rustup toolchain install 1.98.1 --component rust-src`), plus Python 3 with Pillow (`pip install pillow`). Unzip Garmin's update, then:
+
+```bash
+sh tools/build.sh path/to/System_1910/GUPDATE.GCD
+```
+
+This writes `out/GARMIN/GUPDATE.GCD` and refreshes `prebuilt/` from what it just built. Flash it the same way.
 
 ## Using it
 

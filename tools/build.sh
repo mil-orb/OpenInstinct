@@ -93,5 +93,19 @@ print("faces %#x-%#x (%d bytes)" % (FACE_AT, FACE_AT + face_size, face_size))
 print("free after faces: %d bytes (up to the nav payload)" % (NAV_AT - FACE_AT - face_size))
 print("free after nav: %d bytes" % (FREE_END - NAV_AT - nav_size))
 print("\n".join(full))
+
+# prebuilt/ is what quickbuild.py applies: the two payloads, the patch list
+# and the hash of this exact result, all from this one build
+import hashlib, shutil
+os.makedirs("prebuilt", exist_ok=True)
+shutil.copyfile(NAV_BIN, "prebuilt/navhook.bin")
+shutil.copyfile(FACE_BIN, "prebuilt/facehook.bin")
+digest = lambda f: hashlib.sha256(open(f, "rb").read()).hexdigest()
+with open("prebuilt/patches.txt", "w", newline="\n") as fh:
+    fh.write("# Written by tools/build.sh. quickbuild.py applies these to Garmin's 19.10 GUPDATE.GCD.\n")
+    fh.write("stock %s\nresult %s\nargs --drop-0505 --force --version 1909\n"
+             % (digest(os.environ["BASE"]), digest("out/GARMIN/GUPDATE.GCD")))
+    pre = lines([(NAV_AT, "navhook.bin"), (FACE_AT, "facehook.bin")], nav + faces)
+    fh.writelines(line + "\n" for line in pre)
 EOF
 "$PY" -I -c "import hashlib; print('out/GARMIN/GUPDATE.GCD sha256', hashlib.sha256(open('out/GARMIN/GUPDATE.GCD','rb').read()).hexdigest())"

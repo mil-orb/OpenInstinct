@@ -11,6 +11,7 @@ How the repo fits together, how to build it, and how to test changes on your PC 
 | `payload/host/` | PC programs: unit tests, fuzzers and mocks for the portable code. |
 | `payload/build.sh`, `build_face.sh` | Build the two payloads into `payload/build/*.bin`. |
 | `tools/build.sh` | Builds both payloads and patches them into your stock update file. |
+| `prebuilt/` | The two payload binaries, the patch list and the expected output hash from the last `tools/build.sh` run. `quickbuild.py` applies them without Rust. |
 | `tools/patchgcd.py`, `gcd.py` | Read and write Garmin's GCD update format. |
 | `tools/bw.py`, `elf2bin.py` | Encode the branch each hook writes, and turn a payload ELF into a flat binary. |
 | `tools/mock/` | Renders the nav and plane screens to PNGs from the same Rust code. |
@@ -47,8 +48,11 @@ sh tools/build.sh path/to/System_1910/GUPDATE.GCD
 3. Checks each payload fits its region, no two patches overlap, and every hook site holds the expected stock bytes.
 4. Writes `out/GARMIN/GUPDATE.GCD`, versioned 19.09 and marked to install even over 19.10, and `out/patches.txt` with every patch.
 5. Prints the sizes, the free space, every patch and the output's SHA-256.
+6. Copies both payloads to `prebuilt/` and writes `prebuilt/patches.txt` (the patches, the stock file's hash and this output's hash).
 
 The same source and toolchain give a byte-identical file, so two people can compare SHA-256s.
+
+Commit `prebuilt/` together with the source change that produced it. `quickbuild.py` refuses to write a result whose hash differs from the one in `prebuilt/patches.txt`, so a payload from one build paired with the patch list from another can't reach a watch.
 
 ## Test on your PC
 

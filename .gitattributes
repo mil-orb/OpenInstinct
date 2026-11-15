@@ -2,3 +2,5 @@
 *.FACE binary
 *.gif binary
 *.png binary
+prebuilt/*.bin binary
+prebuilt/patches.txt text eol=lf

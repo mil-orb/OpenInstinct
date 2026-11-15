@@ -1,6 +1,6 @@
 # Recovery
 
-Read this before your first install. Keep Garmin's untouched `System_1910/GUPDATE.GCD` on your PC the whole time you run a custom build.
+Read this before your first install. Keep Garmin's untouched `System_1910/GUPDATE.GCD` on your PC the whole time you run a custom build. `quickbuild.py` saves a copy in `out/stock_1910/`, and Garmin hosts the original [here](https://download.garmin.com/gsup/006-B3126-00/19.10/full/rel/8acbe1f4-afb8-4a9b-a700-f6c8d384ba33/Instinct_1910Beta.zip).
 
 ## How installs work
 
