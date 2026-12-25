@@ -7,14 +7,14 @@ How the repo fits together, how to build it, and how to test changes on your PC 
 | Path | What's in it |
 |---|---|
 | `payload/src/` | Portable Rust, built for both the watch and your PC. `face.rs` (the face renderer), `planecore.rs` (plane finder logic and screens), `navcore.rs` (navigation text and screen), `lib.rs` (the navigation payload's watch glue). |
-| `payload/facehook/` | The second payload: face loader, page hooks and the plane finder's watch glue (`plane.rs`). |
+| `payload/facehook/` | Face loader, page hooks and the selector page (`picker.rs`). The plane finder source remains in `plane.rs`. |
 | `payload/host/` | PC programs: unit tests, fuzzers and mocks for the portable code. |
 | `payload/build.sh`, `build_face.sh` | Build the two payloads into `payload/build/*.bin`. |
 | `tools/build.sh` | Builds both payloads and patches them into your stock update file. |
 | `prebuilt/` | The two payload binaries, the patch list and the expected output hash from the last `tools/build.sh` run. `quickbuild.py` applies them without Rust. |
 | `tools/patchgcd.py`, `gcd.py` | Read and write Garmin's GCD update format. |
 | `tools/bw.py`, `elf2bin.py` | Encode the branch each hook writes, and turn a payload ELF into a flat binary. |
-| `tools/mock/` | Renders the nav and plane screens to PNGs from the same Rust code. |
+| `tools/mock/` | Renders the nav, plane and picker screens to PNGs from the same Rust code. |
 | `tools/media/` | Makes the GIFs in `media/`. `media/photos/` holds photos of a real watch. |
 | `faces/` | The face kit, the bundled faces' source, and prebuilt examples. |
 
@@ -24,12 +24,13 @@ The firmware has one free run of flash at `0xf41ca`..`0xfffff`. The build puts:
 
 | Payload | Address | Entry points |
 |---|---|---|
-| Faces, page hooks, plane finder | `0xf41d0` | `face_entry`, `page_entry`, `tick_entry`, `page_flags_entry` |
+| Faces, page hooks, picker | `0xf41d0` | `face_entry`, `page_entry`, `tick_entry`, `page_flags_entry` |
 | Navigation | `0xfd700` (top 10.25 KB) | `nav_entry`, `tick_entry`, `vibe_entry`, `evt_entry`, `alert_entry` |
 
 Each hook overwrites the first instruction of a stock function (or one call or one constant) with a branch into a payload. Every hook, with the bytes it expects to find and the bytes it writes, is listed in `tools/build.sh` with a comment on what it does.
 
-The faces payload grows upward toward the nav payload. The build prints how much room is left ("free after faces"). It's under 0.1 KB now, which is the main limit on new features.
+The faces payload grows upward toward the nav payload. Its linker script
+limits it to 38,192 bytes.
 
 ## Toolchain
 
@@ -56,20 +57,27 @@ Commit `prebuilt/` together with the source change that produced it. `quickbuild
 
 ## Test on your PC
 
+To link the standalone payloads, run `sh payload/build.sh` (which also builds
+the shared Rust sysroot), then `sh payload/build_face.sh`. The latter prints
+the linked size and rejects output that exceeds the faces region.
+
 The portable code builds as plain Rust on your PC. Build the host programs with overflow checks on. If your default toolchain can't link programs on Windows, add `+stable-x86_64-pc-windows-gnu` after `rustc`.
 
 ```bash
 mkdir -p out/host
 rustc -O -C debug-assertions=on -C overflow-checks=on --edition 2021 payload/host/planetest.rs -o out/host/planetest
 rustc -O -C debug-assertions=on -C overflow-checks=on --edition 2021 payload/host/navtest.rs -o out/host/navtest
+rustc --test -O -C debug-assertions=on -C overflow-checks=on --edition 2021 payload/host/pickertest.rs -o out/host/pickertest
 out/host/planetest
 out/host/navtest
+out/host/pickertest
 ```
 
 | Program | Checks |
 |---|---|
 | `planetest` | JSON scanner, bearing and distance maths, ranking, and that every screen stays inside the round window at real font sizes. Pass saved adsb.lol replies as arguments to test them too. |
 | `navtest` | Distance parsing, units, text splitting and the nav screen layout. |
+| `pickertest` | Sparse and empty lists, button actions, activation and the next draw, restart, interrupted saves, invalid faces and fallback order. |
 | `navfuzz N` | Hostile phone text through every navcore function. |
 | `fuzz N FACE...` | Mutated face files through the renderer. It must never panic or overflow. |
 | `facetest` + `compare.py` | Python and Rust face renderers agree pixel for pixel ([FACES.md](FACES.md)). |
@@ -81,7 +89,10 @@ out/host/navtest
 python tools/mock/screens.py
 ```
 
-This builds `navmock` and `planemock`, runs them, and renders every screen they draw to `out/mock/`, plus `nav_sheet.png` and `plane_sheet.png`. The plane screens use `tools/mock/sample_reply.json` (made-up traffic around Lisbon). The watch's fonts load at run time, so the mock uses a bold sans at about the same size. Set `MOCK_FONT` to try another font. Check text fits with a margin, since the real font differs slightly.
+This builds the three host mocks and renders their screens to `out/mock/`,
+including `picker_sheet.png` with the bezel and inset. The plane screens use
+`tools/mock/sample_reply.json`. The watch loads its fonts at run time, so the
+mock uses a bold sans at comparable sizes. Set `MOCK_FONT` to try another font.
 
 ### GIFs
 

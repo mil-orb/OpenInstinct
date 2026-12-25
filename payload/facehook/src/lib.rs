@@ -8,14 +8,16 @@
 //! watch looks exactly like stock.
 //!
 //! Files (USB drive, GARMIN/FACES/):
-//!   ACTIVE.FACE  the face (IFC1 format, faces/facekit.py); up to 32 KB
+//!   FACE01.FACE through FACE32.FACE: selectable IFC1 files, up to 32 KB each
+//!   ACTIVE.FACE  fallback if there is no usable selection
 //!   OFF          if present, custom faces are off
-//!   STATE.BIN    crash marker written by the watch: status byte + file
+//!   STATE.BIN / FACE01.BIN through FACE32.BIN: crash markers, status byte + file
 //!                signature (u32 length, u32 FNV-1a). A new file is marked
 //!                'R' before its first render and 'G' after it. A file still
 //!                marked 'R' at the next draw crashed or hung the watch: it
 //!                becomes 'X' and is never drawn again. Copy a different file
-//!                (or delete STATE.BIN) to retry.
+//!                (or delete the corresponding .BIN marker) to retry.
+//!   SELECT0.BIN, SELECT1.BIN: alternating selection records
 //!
 //! Not drawn on the watch yet: the face file's INSET op (the stock inset
 //! stays, as set in the watch's own face settings, unless the face owns it),
@@ -32,10 +34,9 @@
 #[path = "../../src/face.rs"]
 #[allow(dead_code)]
 mod face;
-#[path = "../../src/planecore.rs"]
-#[allow(dead_code)]
-mod planecore;
-mod plane;
+#[path = "../../src/pickercore.rs"]
+mod pickercore;
+mod picker;
 
 use core::arch::global_asm;
 use core::mem::{size_of, transmute};
@@ -116,7 +117,10 @@ const TICK_MS: usize = 0x0000_5c48; // () -> ms tick, the clock the record's tic
 const MUS_ACTIVE_SRC: usize = 0x2001_f786; // u8, < 2 when a phone feeds the record
 const CUR_NODE: usize = 0x2000_9214; // page node being dispatched (DAT_00056930)
 const PAGE_POST: usize = 0x0004_bf24; // (node, event), UI task queue
+const EVT: usize = 0x2000_8cec; // event id at +4, key at +6
 const EV_PAINT: u32 = 0x5f;
+const EV_KEY: u32 = 0x2a;
+const EV_SHOWN: u32 = 0xd0;
 const EV_TICK: u32 = 0xf0;
 const TICK_PERIOD: u32 = 1000;
 const PLAY_STEP_MS: u32 = 15_000;
@@ -148,7 +152,9 @@ const EDITOR: (usize, usize) = (0x0005_6e64, 0x0005_74d8);
 // 0x50000-0x66000, and the text context at +0x120 ends before the halfwords
 // at +0x18c). We keep two bytes there.
 const MODE: usize = 0x2001_f5c9; // u8 display mode (FUN_0005fdfc)
-const ST_DRAWN: usize = 0x191; // 1: the last repaint drew the custom face
+const ST_DRAWN: usize = 0x191; // flags from the last repaint
+const DRAWN: u8 = 1;
+const DRAWN_MUSIC: u8 = 2;
 const ST_MODE: usize = 0x192; // display mode at that repaint
 const CFG_IN_STATE: usize = 10; // cfg = state + 10 at both face-page call sites
 // callers whose cfg sits in the face page's state block: FUN_000562e0 (0x5f
@@ -203,21 +209,27 @@ unsafe fn exists(p: &[u8]) -> bool {
 unsafe fn open(p: &[u8], fl: u32) -> i32 {
     f2::<*const u8, u32, i32>(F_OPEN)(p.as_ptr(), fl)
 }
-unsafe fn close(fd: i32) {
-    f1::<i32, i32>(F_CLOSE)(fd);
+unsafe fn close(fd: i32) -> bool {
+    f1::<i32, i32>(F_CLOSE)(fd) == 0
 }
-/// Read exactly buf.len() bytes; false on error or short file.
-unsafe fn read_all(fd: i32, buf: &mut [u8]) -> bool {
-    let rd = f3::<i32, *mut u8, u32, i32>(F_READ);
-    let mut got = 0usize;
-    while got < buf.len() {
-        let n = rd(fd, buf.as_mut_ptr().add(got), (buf.len() - got) as u32);
-        if n <= 0 {
-            return false;
+unsafe fn read(fd: i32, buf: &mut [u8]) -> i32 {
+    f3::<i32, *mut u8, u32, i32>(F_READ)(fd, buf.as_mut_ptr(), buf.len() as u32)
+}
+
+/// Read exactly buf.len() bytes. A short file returns Ok(false).
+unsafe fn read_full(fd: i32, mut buf: &mut [u8]) -> Result<bool, ()> {
+    while !buf.is_empty() {
+        let n = read(fd, buf);
+        if n == 0 {
+            return Ok(false);
         }
-        got += n as usize;
+        buf = buf.get_mut(n as usize..).ok_or(())?;
     }
-    true
+    Ok(true)
+}
+
+unsafe fn write(fd: i32, bytes: &[u8]) -> bool {
+    f3::<i32, *const u8, u32, i32>(F_WRITE)(fd, bytes.as_ptr(), bytes.len() as u32) == bytes.len() as i32
 }
 
 struct Heap(*mut u8);
@@ -254,23 +266,25 @@ fn fnv(b: &[u8]) -> u32 {
 /// [status][u32 len][u32 FNV][flags]. A 9-byte file from an older loader reads
 /// as all zero (unknown), so the face goes through R/G once and gains flags.
 const STATE_LEN: usize = 10;
-unsafe fn state_read() -> [u8; STATE_LEN] {
-    let mut s = [0u8; STATE_LEN];
-    if exists(P_STATE) {
-        let fd = open(P_STATE, O_READ);
-        if fd >= 0 {
-            if !read_all(fd, &mut s) {
-                s = [0; STATE_LEN];
-            }
-            close(fd);
-        }
+unsafe fn guard_status(path: &[u8], signature: &[u8; 8]) -> Result<Option<u8>, ()> {
+    if !exists(path) {
+        return Ok(None);
     }
-    s
+    let fd = open(path, O_READ);
+    if fd < 0 {
+        return Err(());
+    }
+    let mut state = [0; STATE_LEN];
+    let read = read_full(fd, &mut state);
+    if !close(fd) {
+        return Err(());
+    }
+    Ok((read? && state[1..9] == *signature).then_some(state[0]))
 }
 /// false if the marker could not be written (then we do not draw: without a
 /// working marker a crashing face could not be stopped).
-unsafe fn state_write(st: u8, sig: &[u8; 8], flags: u8) -> bool {
-    let fd = open(P_STATE, O_WRITE);
+unsafe fn state_write(path: &[u8], st: u8, sig: &[u8; 8], flags: u8) -> bool {
+    let fd = open(path, O_WRITE);
     if fd < 0 {
         return false;
     }
@@ -278,9 +292,8 @@ unsafe fn state_write(st: u8, sig: &[u8; 8], flags: u8) -> bool {
     s[0] = st;
     s[1..9].copy_from_slice(sig);
     s[9] = flags;
-    let n = f3::<i32, *const u8, u32, i32>(F_WRITE)(fd, s.as_ptr(), STATE_LEN as u32);
-    close(fd);
-    n == STATE_LEN as i32
+    let written = write(fd, &s);
+    close(fd) && written
 }
 
 // ---- values -----------------------------------------------------------------
@@ -619,13 +632,20 @@ pub unsafe extern "C" fn face_draw(cfg: usize, _vals: usize, caller: usize) {
     if caller >= EDITOR.0 && caller < EDITOR.1 {
         return;
     }
-    let drawn = draw_face(*(cfg as *const u8).add(7));
+    let inset = *(cfg as *const u8).add(7);
+    let drawn = pickercore::draw_face(exists(P_OFF), || picker::selected(), |slot| {
+        if let Some(slot) = slot {
+            draw_candidate(&slot.face_path(), &slot.guard_path(), inset, true)
+        } else {
+            draw_candidate(P_FACE, P_STATE, inset, false)
+        }
+    }).unwrap_or(0);
     // remember, in the face page's own state, whether this repaint drew the
     // custom face (and in which display mode), for tick_skip
     let page = (caller >= PAGE_FN.0 && caller < PAGE_FN.1) || (caller >= TICK_FN.0 && caller < TICK_FN.1);
     if page && cfg > CFG_IN_STATE {
         let st = (cfg - CFG_IN_STATE) as *mut u8;
-        *st.add(ST_DRAWN) = drawn as u8;
+        *st.add(ST_DRAWN) = drawn;
         *st.add(ST_MODE) = *(MODE as *const u8);
     }
 }
@@ -640,46 +660,84 @@ pub unsafe extern "C" fn tick_skip(cfg: usize, vals: usize) -> bool {
     let st = (cfg - CFG_IN_STATE) as *const u8;
     let v = vals as *const u32;
     let mode = *(MODE as *const u8);
-    *st.add(ST_DRAWN) == 1
+    *st.add(ST_DRAWN) & DRAWN != 0
         && mode == 2
         && *st.add(ST_MODE) == 2
         && (v.read_unaligned() & 0x00ff_ffff) == (v.add(1).read_unaligned() & 0x00ff_ffff)
         && static_inset(*(cfg as *const u8).add(7))
 }
 
-/// Draws the custom face over the stock one; true when it drew.
-unsafe fn draw_face(inset_type: u8) -> bool {
-    if !exists(P_FACE) || exists(P_OFF) {
-        return false;
+struct LoadedFace {
+    buffer: Heap,
+    len: usize,
+    signature: [u8; 8],
+}
+
+impl LoadedFace {
+    fn bytes(&self) -> &[u8] {
+        unsafe { core::slice::from_raw_parts(self.buffer.0, self.len) }
     }
-    let fd = open(P_FACE, O_READ);
+}
+
+#[inline(never)]
+unsafe fn load_face(path: &[u8], exact: bool) -> Option<LoadedFace> {
+    if !exists(path) {
+        return None;
+    }
+    let fd = open(path, O_READ);
     if fd < 0 {
-        return false;
+        return None;
     }
     let mut hdr = [0u8; 16];
-    let len = if read_all(fd, &mut hdr) && &hdr[..4] == b"IFC1" {
+    let len = if read_full(fd, &mut hdr) == Ok(true) && &hdr[..4] == b"IFC1" {
         u32::from_le_bytes([hdr[12], hdr[13], hdr[14], hdr[15]]) as usize
     } else {
         0
     };
     if !(16..=MAX_FILE).contains(&len) {
         close(fd);
-        return false;
+        return None;
     }
     let Some(fbuf) = Heap::new(len) else {
         close(fd);
-        return false;
+        return None;
     };
     let file = core::slice::from_raw_parts_mut(fbuf.0, len);
     file[..16].copy_from_slice(&hdr);
-    let ok = read_all(fd, &mut file[16..]);
-    close(fd);
-    if !ok || face::check(file).is_none() {
-        return false;
+    let ok = read_full(fd, &mut file[16..]) == Ok(true) && (!exact || read(fd, &mut [0]) == 0);
+    if !close(fd) || !ok {
+        return None;
     }
-    let Some(wbuf) = Heap::new(size_of::<Work>()) else {
-        return false;
+    face::check(file)?;
+    let mut signature = [0; 8];
+    signature[..4].copy_from_slice(&(len as u32).to_le_bytes());
+    signature[4..].copy_from_slice(&fnv(file).to_le_bytes());
+    Some(LoadedFace { buffer: fbuf, len, signature })
+}
+
+/// Draw a validated face, protecting its first render with the crash marker.
+#[inline(never)]
+unsafe fn draw_candidate(path: &[u8], guard: &[u8], inset_type: u8, exact: bool) -> Option<u8> {
+    let loaded = load_face(path, exact)?;
+    let file = loaded.bytes();
+    let sig = &loaded.signature;
+    let need = face::uses(file);
+    let uses_music = (face::MUSIC_TITLE..=face::MUSIC_PCT).any(|s| face::uses_src(&need, s));
+    let flags = if uses_music { ST_MUSIC } else { 0 };
+    let first = match guard_status(guard, sig).ok()? {
+        Some(b'G') => false,
+        Some(b'R') => {
+            state_write(guard, b'X', sig, flags);
+            return None;
+        }
+        Some(_) => return None,
+        None => true,
     };
+
+    let wbuf = Heap::new(size_of::<Work>())?;
+    if first && !state_write(guard, b'R', sig, flags) {
+        return None;
+    }
     // zero in place (no big temporaries on the stack); zero is a valid state
     // for every field except the string slices, which get empty slices
     let w = wbuf.0 as *mut Work;
@@ -687,59 +745,25 @@ unsafe fn draw_face(inset_type: u8) -> bool {
     addr_of_mut!((*w).v.strs).write([&[]; 16]);
     let w = &mut *w;
 
-    let need = face::uses(file);
-    let uses_music = (face::MUSIC_TITLE..=face::MUSIC_PCT).any(|s| face::uses_src(&need, s));
-    let flags = if uses_music { ST_MUSIC } else { 0 };
-
-    // crash marker
-    let mut sig = [0u8; 8];
-    sig[..4].copy_from_slice(&(len as u32).to_le_bytes());
-    sig[4..].copy_from_slice(&fnv(file).to_le_bytes());
-    let st = state_read();
-    let known = st[1..9] == sig;
-    let first = if known {
-        match st[0] {
-            b'G' => false,
-            b'R' => {
-                state_write(b'X', &sig, flags);
-                return false;
-            }
-            _ => return false,
-        }
-    } else {
-        if !state_write(b'R', &sig, flags) {
-            return false;
-        }
-        true
-    };
-
     gather(&mut w.v, &need);
     w.v.set(face::INSET_TYPE, inset_type as i32);
     if uses_music {
         music(&mut w.v, &mut w.mus);
     }
     face::derive(&mut w.v);
-    let drawn = {
+    {
         let mut cv = face::Canvas::new(&mut w.px);
-        face::render(file, &w.v, &mut cv, &mut w.sc).is_some()
-    };
-    if drawn {
-        let own = w.sc.own;
-        blit(&w.px, own);
-        if own {
-            // The face drew the inset circle. Inset state (0x20009874, set by
-            // the stock renderer that just ran): mode 0x1f is the painter's
-            // custom-callback mode, and with a null callback (+0xc) FUN_00057d94
-            // draws nothing there (0x5803a..0x58048), so the face shows through.
-            // The stock renderer sets the mode again on every draw.
-            *(INSET_STATE as *mut u8) = 0x1f;
-            *((INSET_STATE + 0xc) as *mut u32) = 0;
-        }
+        face::render(file, &w.v, &mut cv, &mut w.sc)?;
     }
-    if first {
-        state_write(b'G', &sig, flags);
+    blit(&w.px, w.sc.own);
+    if w.sc.own {
+        // The face drew the inset circle. Use the stock painter's callback
+        // mode with a null callback so that nothing covers it.
+        *(INSET_STATE as *mut u8) = 0x1f;
+        *((INSET_STATE + 0xc) as *mut u32) = 0;
     }
-    drawn
+    let guarded = !first || state_write(guard, b'G', sig, flags);
+    Some(DRAWN | if guarded && uses_music { DRAWN_MUSIC } else { 0 })
 }
 
 /// Position in ms after `dt` ms of playing at `rate_bits` (f32 rate, 1.0 =
@@ -750,15 +774,18 @@ fn play_pos(elapsed: u32, rate_bits: u32, dt: u32) -> u32 {
 
 /// Once per face-page timer event (1 Hz, already scheduled by stock code).
 /// Cost when nothing is due: one byte read with no phone music source,
-/// otherwise one lock/copy/unlock of the music record. Only when a repaint is
-/// due does it touch the file system (OFF and STATE.BIN, to skip faces that
-/// show no music or are marked crashed).
+/// otherwise a face state check, and for music faces a lock/copy/unlock of
+/// the music record. A due repaint checks OFF before posting.
 unsafe fn face_tick() {
     if *(MUS_ACTIVE_SRC as *const u8) >= 2 {
         return;
     }
     let node = *(CUR_NODE as *const usize);
     if node == 0 {
+        return;
+    }
+    let st = *((node + 0xc) as *const usize);
+    if st == 0 || *((st + ST_DRAWN) as *const u8) & DRAWN_MUSIC == 0 {
         return;
     }
     let mut out = [0u32; MUS_OUT / 4];
@@ -785,18 +812,22 @@ unsafe fn face_tick() {
     if !due || exists(P_OFF) {
         return;
     }
-    let st = state_read();
-    if st[0] != b'G' || st[9] & ST_MUSIC == 0 {
-        return;
-    }
     f2::<usize, u32, ()>(PAGE_POST)(node, EV_PAINT);
 }
 
 /// After the stock face page handler; `ev` is the event it was called for.
 #[no_mangle]
 pub unsafe extern "C" fn page_after(ev: u32) {
-    if ev == EV_TICK {
-        face_tick();
+    match ev {
+        EV_TICK => face_tick(),
+        EV_SHOWN => {
+            // The picker has closed and the face is the current page again.
+            let node = *(CUR_NODE as *const usize);
+            if node != 0 {
+                f2::<usize, u32, ()>(PAGE_POST)(node, EV_PAINT);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -807,16 +838,14 @@ pub unsafe extern "C" fn page_after(ev: u32) {
 /// Done before the handler so the block is the live one; 0x82 (create) zeroes
 /// a new block itself.
 ///
-/// Holding SET (key 0x21, see plane.rs) opens the plane page instead, unless
-/// GARMIN/FACES/PLANEOFF exists; returns true when the stock handler should
-/// not see the event.
+/// Holding BACK opens the picker and consumes the key.
 #[no_mangle]
 pub unsafe extern "C" fn page_before(ev: u32) -> bool {
-    if ev == 0x2a && *((0x2000_8cec + 6) as *const u8) == plane::KEY_HOLD_SET && plane::enabled() {
-        plane::open();
+    if ev == EV_KEY && *((EVT + 6) as *const u8) == pickercore::KEY_HOLD_BACK {
+        picker::open();
         return true;
     }
-    if !matches!(ev, 0xd0 | 0x8a | 0x53 | 0x2a) {
+    if !matches!(ev, EV_SHOWN | 0x8a | 0x53 | EV_KEY) {
         return false;
     }
     let node = *(CUR_NODE as *const usize);
@@ -919,21 +948,15 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
     }
 }
 
-// FUN_100ae200(handler) -> page flags, found in a table of every stock page
-// (0x101bf408, 0x25f entries; all have bit 0 set). The plane page is not in it
-// and got 0, so the dispatcher treated it as a see-through overlay: every
-// paint of it repainted the watch face underneath first. Hooked at 0x100ae202
-// (after its push {r4}): the plane page gets 0x20001, the flags of the stock
-// popup page (0x100f8cf1 / 0x100f8d01) whose open, state and layout calls it
-// copies, and of 309 of the 607 stock pages; anything else runs the original
-// lookup. 0x1 (130 stock pages) ran without freezing but drew a garbled screen.
+// Give the picker the opaque stock popup page's flags (0x20001).
+// Every other page uses the original table lookup.
 global_asm!(
     ".section .text.page_flags_entry,\"ax\",%progbits",
     ".global page_flags_entry",
     ".type page_flags_entry,%function",
     ".thumb_func",
     "page_flags_entry:",
-    "    ldr   r2, =plane_page",
+    "    ldr   r2, =picker_page",
     "    cmp   r0, r2",
     "    beq   1f",
     "    ldr   r2, =0x100afbf1",

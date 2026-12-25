@@ -746,7 +746,7 @@ pub fn check(file: &[u8]) -> Option<(usize, usize)> {
     }
     let hl = f.u16(6) as usize;
     let ol = f.u32(8);
-    if hl < 16 || hl + ol > file.len() {
+    if hl < 16 || hl > file.len() || ol > file.len() - hl {
         return None;
     }
     Some((hl, hl + ol))

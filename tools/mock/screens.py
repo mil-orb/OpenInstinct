@@ -1,9 +1,9 @@
-"""Mock-ups of the nav and plane screens, drawn by the same Rust layout code the
-watch runs (payload/src/navcore.rs, planecore.rs) compiled for your PC.
+"""Mock-ups of the nav, plane and picker screens, drawn by the same Rust
+layout code the watch runs, compiled for your PC.
 
     python tools/mock/screens.py            # PNGs and contact sheets in out/mock/
 
-The host programs payload/host/navmock.rs and planemock.rs print drawing calls
+The host programs navmock.rs, planemock.rs and pickermock.rs print drawing calls
 (R rect, P polygon, T text); this script renders them with facekit's canvas.
 Fonts are stand-ins for the watch's own (which load at run time): a bold sans
 thresholded to 1 bit, sized to match text widths in a photo of the watch. The
@@ -156,13 +156,17 @@ def sheet(tiles, path, cols=4):
 
 
 def main():
-    for prog, args, prefix in (("navmock", (), "nav"), ("planemock", (REPLY,), "plane")):
+    for prog, args, prefix in (
+        ("navmock", (), "nav"),
+        ("planemock", (REPLY,), "plane"),
+        ("pickermock", (), "picker"),
+    ):
         tiles = []
         for name, ops in cases(prog, *args).items():
             if name.startswith("seq_"):
                 continue
             png = OUT / f"{prefix}_{name}.png"
-            tiles.append((name, fk.preview(render_ops(ops), str(png), scale=3, show_inset=False)))
+            tiles.append((name, fk.preview(render_ops(ops), str(png), scale=3, show_inset=prefix == "picker")))
         sheet(tiles, OUT / f"{prefix}_sheet.png")
 
 

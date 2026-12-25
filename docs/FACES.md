@@ -9,7 +9,7 @@ pip install pillow
 python faces/src/hello.py
 ```
 
-That writes `faces/out/HELLO.FACE` and `faces/out/HELLO_preview.png`. Open the PNG, change something in [faces/src/hello.py](../faces/src/hello.py), run it again and look again. When you're happy, copy the `.FACE` to the watch as `GARMIN/FACES/ACTIVE.FACE`. It appears at the next minute tick.
+That writes `faces/out/HELLO.FACE` and `faces/out/HELLO_preview.png`. Open the PNG, change something in [faces/src/hello.py](../faces/src/hello.py), run it again and look again. Copy the `.FACE` to a numbered slot such as `GARMIN/FACES/FACE01.FACE` and select it on the watch.
 
 Copy `hello.py` to start your own. Change `Face("HELLO")` to your face's name (it becomes the file name).
 
@@ -99,8 +99,10 @@ Fonts are embedded in the face, so a face can use any lettering you draw.
 
 ## On the watch
 
-- `GARMIN/FACES/ACTIVE.FACE` is the face that's drawn. Swap faces by copying another file over it.
+- Copy files over USB as `GARMIN/FACES/FACE01.FACE` through `FACE32.FACE`. The picker skips gaps and shows the active slot.
+- Hold **BACK** from the face. **UP / DOWN** browse with wraparound, **GPS** saves the highlighted slot and redraws the face, and **BACK** cancels.
+- The watch alternates between `SELECT0.BIN` and `SELECT1.BIN` when saving. It verifies each new record and loads the latest valid record after restart.
+- The loader tries the selected slot, then `ACTIVE.FACE`, then the stock face. The prebuilt snapshot uses `ACTIVE.FACE` directly.
 - Faces repaint when the stock face would: once a minute, or about 4 times a minute while music plays. A face adds no wake-ups of its own.
-- **Crash guard**: before the first draw of a new face file the loader marks it in `STATE.BIN`, and marks it good after the draw. If the watch restarts mid-draw, that file is never drawn again. Copying a different or changed file, or deleting `STATE.BIN`, retries it.
+- The crash guard marks the first draw in `FACE01.BIN` through `FACE32.BIN` for slots, or `STATE.BIN` for `ACTIVE.FACE`. After a restart mid-draw, the loader skips the marked file. To retry it, replace the face with a changed file or delete its marker.
 - `GARMIN/FACES/OFF` (any file with this name) turns custom faces off.
-- A file that fails its checks (magic, lengths, bounds) is never drawn. You get the stock face.

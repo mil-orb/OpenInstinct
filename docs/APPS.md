@@ -4,6 +4,10 @@ An app is a page of its own in the watch's UI, written in Rust (`no_std`, no all
 
 Read [DEVELOPING.md](DEVELOPING.md) first for the build and the test loop.
 
+The source build opens the face picker on hold BACK. The picker uses the
+same page and key hooks described below. The plane finder remains in the
+source tree as the worked example.
+
 ## The shape of an app
 
 Every app is split in two, so most of it can be tested on your PC:

@@ -11,7 +11,8 @@ Custom watch faces and custom apps for the **original Garmin Instinct (2018)**, 
 
 - **Custom watch faces.** A face is one small file you drag onto the watch over USB. Faces can show the time, date, heart rate, steps, battery, sunrise and sunset, plus weather and the song playing on your phone. 7 faces come prebuilt, the source of 24 is included, and there's a Python kit for making your own with a live preview.
 - **A framework for custom apps.** Apps are small Rust programs that open their own pages in the watch's UI, read the buttons, compass and GPS, draw with the watch's own fonts, and reach the internet through your phone.
-- **Plane finder** is the worked example app. On the watch face, hold BACK, point 12 o'clock at a plane in the sky and let go. A few seconds later you get its callsign, aircraft type (and route, for airline flights), altitude, speed and distance, with a map of all the traffic around you.
+- **Face selector.** The source build lets you hold BACK and choose from up to 32 USB-installed faces. The watch remembers your choice.
+- **Plane finder** is the worked example app and ships in the existing prebuilt snapshot.
 - **Turn-by-turn navigation** from Google Maps on your phone, drawn as a native screen with arrows and distances.
 
 <p align="center">
@@ -88,15 +89,27 @@ This writes `out/GARMIN/GUPDATE.GCD` and refreshes `prebuilt/` from what it just
 
 <p align="center"><img src="media/faces.gif" width="256" alt="A tour of custom watch faces"></p>
 
+In the selector build, copy faces over USB into `GARMIN/FACES` as `FACE01.FACE`
+through `FACE32.FACE`. For example, copy `MOUNTAINVISTA.FACE` as `FACE01.FACE`
+and `CHRISTMASHEARTH.FACE` as `FACE02.FACE`. Each file can be up to 32 KB.
+
+Hold **BACK** on the watch face to open the picker. **UP / DOWN** scroll through
+installed slots and wrap at either end. **GPS** saves and shows the highlighted
+face. **BACK** closes the picker. A failed check or save shows an error and
+keeps the previous selection.
+
 | File on the watch | What it does |
 |---|---|
-| `GARMIN/FACES/ACTIVE.FACE` | The face that's drawn. Up to 32 KB. |
+| `GARMIN/FACES/ACTIVE.FACE` | Legacy face, used when the selected slot is missing, invalid or crash-marked. The stock face is the final fallback. |
 | `GARMIN/FACES/OFF` | Any file with this name turns custom faces off. You get the stock face. |
-| `GARMIN/FACES/STATE.BIN` | The crash guard's marker. Delete it to retry a face that was skipped. |
+| `GARMIN/FACES/STATE.BIN` or `FACE01.BIN` through `FACE32.BIN` | Crash markers. Delete the corresponding marker to retry a face that was skipped. |
 
 The watch's own face settings, including the inset in the top-right porthole, still work. Weather and music come from Gadgetbridge. Turn on weather in Gadgetbridge and play music on the phone.
 
-### Plane finder
+The selector was verified on the PC. On-watch verification requires an
+installation path that preserves firmware integrity checks.
+
+### Plane finder in the prebuilt snapshot
 
 <p align="center"><img src="media/plane_finder.gif" width="256" alt="Plane finder: hold BACK, aim at a plane, let go, see what it is"></p>
 
@@ -129,7 +142,10 @@ Gadgetbridge 2026.11.0 or later forwards Google Maps directions to the watch. In
 
 ### Battery
 
-Nothing here adds a timer that runs on its own. Faces repaint when the stock face would, once a minute, or about 4 times a minute while music plays. The plane finder only runs the compass while you aim and only goes online when you ask. Navigation only wakes when your phone sends a step.
+Faces repaint on the stock schedule and when the watch returns from a page.
+With custom faces enabled, each repaint checks two small selection records.
+The picker scans slots on open and draws in response to page and key events.
+Navigation wakes when your phone sends a step.
 
 ## Make your own
 
